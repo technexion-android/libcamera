@@ -15,6 +15,7 @@ nxp_ipa_cam_helper_sources = files([
     'camera_helper_ox05b1s.cpp',
     'camera_helper_vivid.cpp',
     'md_parser_ox.cpp',
+    'camera_helper_tevs.cpp',
 ])
 
 nxp_ipa_cam_helper_includes = include_directories('..')
