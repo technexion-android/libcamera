@@ -181,6 +181,22 @@ int ISICameraData::init()
 		if (ret)
 			return ret;
 
+		for (MediaPad *pad : des_->entity()->pads()) {
+			if (!(pad->flags() & MEDIA_PAD_FL_SOURCE))
+				continue;
+
+			for (MediaLink *link : pad->links()) {
+				if ((link->flags() & MEDIA_LNK_FL_IMMUTABLE) ||
+					(link->flags() & MEDIA_LNK_FL_ENABLED))
+					continue;
+
+				LOG(ISI, Debug) << "Enabling link " << link->source()->entity()->name()
+								<< " -> " << link->sink()->entity()->name();
+
+				ret = link->setEnabled(true);
+				if (ret < 0) return ret;
+			}
+		}
 	}
 
 	ret = csis_->open();
