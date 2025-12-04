@@ -239,18 +239,54 @@ int ISICameraData::setupFormats(V4L2SubdeviceFormat *format,
 		subdevs.push_back(formatter_.get());
 
 	for (V4L2Subdevice *subdev : subdevs) {
-		ret = subdev->setFormat(0, format, whence);
+		unsigned int sinkPad = 0;
+		unsigned int sourcePad = 0;
+		bool foundSource = false;
+
+		// find the first Sink and Source from link
+		for (const MediaPad *pad : subdev->entity()->pads()) {
+			if (pad->flags() & MEDIA_PAD_FL_SINK) {
+				if (sinkPad == 0 && pad->index() == 0) sinkPad = pad->index();
+			} else if (pad->flags() & MEDIA_PAD_FL_SOURCE) {
+				// find the first source
+				if (!foundSource) {
+					sourcePad = pad->index();
+					foundSource = true;
+				}
+				// if the source pad is enabled, use it
+				if (!pad->links().empty() && (pad->links()[0]->flags() & MEDIA_LNK_FL_ENABLED)) {
+					sourcePad = pad->index();
+					break;
+				}
+			}
+		}
+
+		if (!foundSource) {
+			LOG(ISI, Error) << "No source pad found for " << subdev->entity()->name();
+			return -EINVAL;
+		}
+
+		LOG(ISI, Debug) << "Configuring " << subdev->entity()->name()
+						<< " Sink:" << sinkPad << " Source:" << sourcePad;
+
+		// set Sink Format
+		ret = subdev->setFormat(sinkPad, format, whence);
 		if (ret)
 			return ret;
 
-		ret = subdev->getFormat(1, format, whence);
+		// get Source Format to check
+		ret = subdev->getFormat(sourcePad, format, whence);
 		if (ret)
 			return ret;
 	}
 
+	// verfiy format
 	if (sourceFormat.size != format->size ||
-	    sourceFormat.code != format->code)
+	    sourceFormat.code != format->code) {
+		LOG(ISI, Error) << "Format mismatch! Expected " << sourceFormat.toString()
+						<< ", Got " << format->toString();
 		return -EINVAL;
+	}
 
 	return 0;
 }
