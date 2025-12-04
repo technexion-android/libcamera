@@ -65,6 +65,8 @@ public:
 	unsigned int getMediaBusFormat(PixelFormat *pixelFormat) const;
 
 	std::unique_ptr<CameraSensor> sensor_;
+	std::unique_ptr<V4L2Subdevice> des_;
+	std::unique_ptr<V4L2Subdevice> ser_;
 	std::unique_ptr<V4L2Subdevice> csis_;
 	std::unique_ptr<V4L2Subdevice> formatter_;
 
@@ -164,8 +166,24 @@ int ISICameraData::init()
 {
 	if (!sensor_)
 		return -ENODEV;
+	int ret = -1;
 
-	int ret = csis_->open();
+	if (ser_) {
+		ret = ser_->open();
+
+		if (ret)
+			return ret;
+	}
+
+	if (des_) {
+		ret = des_->open();
+
+		if (ret)
+			return ret;
+
+	}
+
+	ret = csis_->open();
 	if (ret)
 		return ret;
 
@@ -208,7 +226,14 @@ int ISICameraData::setupFormats(V4L2SubdeviceFormat *format,
 	if (ret)
 		return ret;
 
-	std::vector<V4L2Subdevice *> subdevs = { csis_.get() };
+	std::vector<V4L2Subdevice *> subdevs = {};
+	if (ser_)
+		subdevs.push_back(ser_.get());
+
+	if (des_)
+		subdevs.push_back(des_.get());
+
+	subdevs.push_back(csis_.get());	
 
 	if (formatter_)
 		subdevs.push_back(formatter_.get());
@@ -1180,6 +1205,28 @@ bool PipelineHandlerISI::match(DeviceEnumerator *enumerator)
 		if (!(pad->flags() & MEDIA_PAD_FL_SINK) || pad->links().empty())
 			continue;
 
+		/* Deserializer (optional) */
+		MediaEntity *des = pad->links()[0]->source()->entity();
+		if (des->function() != MEDIA_ENT_F_VID_IF_BRIDGE) {
+			LOG(ISI, Debug) << "Bypass deserializer " << des->name();
+			des = nullptr;
+		} else {
+			/* jump to next entity */
+			LOG(ISI, Debug) << "Keep deserializer " << des->name();
+			pad = des->pads()[0];
+		}
+
+		/* Serializer (optional) */
+		MediaEntity *ser = pad->links()[0]->source()->entity();
+		if (ser->function() != MEDIA_ENT_F_VID_IF_BRIDGE) {
+			LOG(ISI, Debug) << "Bypass serializer " << ser->name();
+			ser = nullptr;
+		} else {
+			/* jump to next entity */
+			LOG(ISI, Debug) << "Keep serializer " << ser->name();
+			pad = ser->pads()[0];
+		}
+		
 		/* Sensor - When present, ISP is considerred as a sensor from pipeline point of view. */
 		MediaEntity *sensor = pad->links()[0]->source()->entity();
 		if (sensor->function() != MEDIA_ENT_F_CAM_SENSOR && sensor->function() != MEDIA_ENT_F_PROC_VIDEO_ISP) {
@@ -1226,6 +1273,12 @@ bool PipelineHandlerISI::match(DeviceEnumerator *enumerator)
 		 */
 		if (formatter)
 			data->formatter_ = std::make_unique<V4L2Subdevice>(formatter);
+
+		if (des)
+			data->des_ = std::make_unique<V4L2Subdevice>(des);
+
+		if (ser)
+			data->ser_ = std::make_unique<V4L2Subdevice>(ser);
 
 		ret = data->init();
 		if (ret) {
