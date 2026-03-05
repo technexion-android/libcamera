@@ -1250,8 +1250,23 @@ bool PipelineHandlerNxpNeo::match(DeviceEnumerator *enumerator)
 		return false;
 
 	/* Discover camera entities from the frontend media controller device. */
+	/* Also should match ISP */
+	DeviceMatch isp(NeoDevice::kDriverName());
+	isp.add(NeoDevice::kSDevNeoEntityName());
+	isp.add(NeoDevice::kVDevInput0EntityName());
+	isp.add(NeoDevice::kVDevInput1EntityName());
+	isp.add(NeoDevice::kVDevEntityParamsName());
+	isp.add(NeoDevice::kVDevEntityFrameName());
+	isp.add(NeoDevice::kVDevEntityIrName());
+	isp.add(NeoDevice::kVDevEntityStatsName());
+
 	std::vector<MediaEntity *> sensorsEntities = locateSensors(isiMedia);
 	for (MediaEntity *entity : sensorsEntities) {
+
+		MediaDevice *neoDevice = acquireMediaDevice(enumerator, isp);
+		if (!neoDevice)
+			break;
+
 		ret = createCamera(entity, enumerator);
 		if (ret)
 			LOG(NxpNeoPipe, Warning) << "Failed to probe camera "
