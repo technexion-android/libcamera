@@ -125,7 +125,7 @@ protected:
 	void releaseDevice(Camera *camera) override;
 
 private:
-	static constexpr Size kPreviewSize = { 1920, 1080 };
+	static constexpr Size kPreviewSize = { 1280, 720 };
 	static constexpr Size kMinISISize = { 1, 1 };
 
 	struct Pipe {
@@ -788,7 +788,7 @@ PipelineHandlerISI::generateConfiguration(Camera *camera,
 		/*
 		 * Prefer the following formats:
 		 * - Still Capture: Full resolution YUYV
-		 * - ViewFinder/VideoRecording: 1080p YUYV
+		 * - ViewFinder/VideoRecording: 720p YUYV
 		 * - RAW: Full resolution Bayer
 		 */
 		StreamConfiguration cfg;
