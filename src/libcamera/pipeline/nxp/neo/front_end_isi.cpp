@@ -555,9 +555,8 @@ int FrontEndCameraIsi::setSharedGraph()
 		LOG(NxpNeoFeIsi, Error) << "No formats available";
 		return -EINVAL;
 	}
-	const Size &sizeMax = sizeToCodes.rbegin()->first;
-	const std::vector<unsigned int> &codes = sizeToCodes.rbegin()->second;
-	unsigned int codeBitDepthMax = codes.back();
+	const Size sizeMax = sizeToCodes.rbegin()->first;
+	const unsigned int codeBitDepthMax = sizeToCodes.rbegin()->second.back();
 	sizeToCodes.clear();
 	sizeToCodes[sizeMax] = { codeBitDepthMax };
 	codeToSizes.clear();
