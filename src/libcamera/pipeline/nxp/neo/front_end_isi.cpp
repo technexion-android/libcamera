@@ -349,10 +349,10 @@ int FrontEndCameraIsi::init(const FrontEndHandler::MatchParams &matchParams,
 	if (ret)
 		return ret;
 
-	/* Select the max sensor resolution for ISI pipes allocation. */
+	/* Select the min sensor resolution for ISI pipes allocation. */
 	const std::map<Size, std::vector<unsigned int>> &sizeToCodes =
 		formats_.sizeMbusCodesMap;
-	const Size &sizeMax = sizeToCodes.rbegin()->first;
+	const Size &sizeMin = sizeToCodes.begin()->first;
 
 	/*
 	 * Local copy of the global streams map - original stream map is
@@ -399,7 +399,7 @@ int FrontEndCameraIsi::init(const FrontEndHandler::MatchParams &matchParams,
 			LOG(NxpNeoFeIsi, Warning) << "Invalid sensor stream";
 			goto cleanup;
 		}
-		isiPipe = isiDevice->reservePipe(sizeMax.width);
+		isiPipe = isiDevice->reservePipe(sizeMin.width);
 		if (!isiPipe) {
 			LOG(NxpNeoFeIsi, Error) << "Input pipe allocation failed";
 			goto cleanup;
