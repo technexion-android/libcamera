@@ -7,6 +7,7 @@
 
 #include "media_graph.h"
 
+#include <algorithm>
 #include <map>
 #include <optional>
 #include <set>
@@ -350,6 +351,40 @@ bool StreamGraph::isShared(const StreamGraph *other) const
 	}
 
 	return shared;
+}
+
+/**
+ * \brief Check whether common entities have independent stream routes
+ * \param[in] other The other stream graph
+ *
+ * Shared subdevices must advertise stream-aware routing. Both the sink and
+ * source streams must be distinct so a format update addresses its own route.
+ *
+ * \return True if the graphs use independent routes, false otherwise
+ */
+bool StreamGraph::hasIndependentRoutes(const StreamGraph &other) const
+{
+	auto sameStream = [](const V4L2Subdevice::Stream &a,
+			     const V4L2Subdevice::Stream &b) {
+		return a.pad == b.pad && a.stream == b.stream;
+	};
+
+	for (const Entity &entity : entities_) {
+		auto peer = std::find_if(other.entities_.begin(), other.entities_.end(),
+					 [&entity](const Entity &entry) {
+						 return entity.entity == entry.entity;
+					 });
+		if (peer == other.entities_.end())
+			continue;
+
+		if (!routings_.count(entity.entity) ||
+		    !other.routings_.count(entity.entity) ||
+		    sameStream(entity.sinkStream, peer->sinkStream) ||
+		    sameStream(entity.sourceStream, peer->sourceStream))
+			return false;
+	}
+
+	return true;
 }
 
 /**

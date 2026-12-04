@@ -68,9 +68,10 @@ public:
 	};
 	int init(const FrontEndHandler::MatchParams &matchParams,
 		 const InitParams &initParams);
-	int configureFrontEnd(V4L2SubdeviceFormat &sdFormat, Transform transform);
+	int configureFrontEnd(V4L2SubdeviceFormat &sdFormat, Transform transform,
+			      bool initLinks = true);
 	bool sharedGraph() { return sharedGraph_; }
-	int setSharedGraph();
+	int setSharedGraph(bool independentRoutes);
 
 	struct StreamEntry {
 		ISIPipe *isiPipe;
@@ -96,6 +97,8 @@ private:
 	std::vector<std::unique_ptr<NeoDevice>> neoDevicesOwned_;
 	bool rawCamera_;
 	bool sharedGraph_;
+	bool canResizeSharedStream_ = false;
+	std::optional<Size> configuredSharedSize_;
 };
 
 class FrontEndHandlerIsi : public FrontEndHandler
@@ -241,14 +244,12 @@ int FrontEndCameraIsi::configure(
 	const std::map<FEStream, V4L2DeviceFormat> *processedVideoFormats)
 {
 	/*
-	 * Cameras having shared graph have their front end configured at
-	 * acquire() time that should not be reconfigured here. Conversely, the
-	 * ISI pipe video devices can always be reconfigured, which is useful
-	 * for the processed streams (smart cameras) where the stream output
-	 * format can be updated at configure() time.
+	 * Initialize shared links and routes at acquire time. When a graph can
+	 * resize its own stream, only update its format if the size changes.
 	 */
-	if (!sharedGraph_) {
-		int ret = configureFrontEnd(subdevFormat, transform);
+	if (!sharedGraph_ ||
+	    (canResizeSharedStream_ && configuredSharedSize_ != subdevFormat.size)) {
+		int ret = configureFrontEnd(subdevFormat, transform, !sharedGraph_);
 		if (ret)
 			return ret;
 	}
@@ -454,16 +455,17 @@ cleanup:
 }
 
 int FrontEndCameraIsi::configureFrontEnd(V4L2SubdeviceFormat &sensorFormat,
-					 Transform transform)
+					 Transform transform, bool initLinks)
 {
 	int ret;
 
-	/* Setup the media links for each stream graph. */
-	for (const auto &[stream, entity] : streamEntries_) {
-		const StreamGraph &streamGraph = entity.streamGraph;
-		ret = streamGraph.initLinks();
-		if (ret)
-			return ret;
+	configuredSharedSize_.reset();
+	if (initLinks) {
+		for (const auto &[stream, entity] : streamEntries_) {
+			ret = entity.streamGraph.initLinks();
+			if (ret)
+				return ret;
+		}
 	}
 
 	/*
@@ -521,6 +523,9 @@ int FrontEndCameraIsi::configureFrontEnd(V4L2SubdeviceFormat &sensorFormat,
 			return ret;
 	}
 
+	if (canResizeSharedStream_)
+		configuredSharedSize_ = sensorFormat.size;
+
 	return ret;
 }
 
@@ -532,20 +537,12 @@ int FrontEndCameraIsi::configureFrontEnd(V4L2SubdeviceFormat &sensorFormat,
  * to adapt accordingly to the formats it can support.
  * This is late initialization as the shared graph condition can be detected
  * only once all the cameras have been initialized.
+ * \param[in] independentRoutes Whether shared subdevices have distinct routes
  *
  * \return 0 on success or a negative error code otherwise
  */
-int FrontEndCameraIsi::setSharedGraph()
+int FrontEndCameraIsi::setSharedGraph(bool independentRoutes)
 {
-	/*
-	 * With a shared graph, no runtime format reconfiguration is possible so
-	 * one format has to be selected as the default and unique format
-	 * available for that camera.
-	 * Default format is arbitrarily selected as the one with the highest
-	 * size and bitdepth. However, the set of supported formats may have
-	 * been filtered by the user through pipeline configuration file to
-	 * select a specific resolution.
-	 */
 	std::map<Size, std::vector<unsigned int>> &sizeToCodes =
 		formats_.sizeMbusCodesMap;
 	std::map<unsigned int, std::vector<Size>> &codeToSizes =
@@ -555,6 +552,29 @@ int FrontEndCameraIsi::setSharedGraph()
 		LOG(NxpNeoFeIsi, Error) << "No formats available";
 		return -EINVAL;
 	}
+
+	/*
+	 * Orientation can not be changed at runtime with a shared graph, as it
+	 * usually changes the sensor code which would require graph
+	 * reconfiguration. Select a default fixed orientation if not already
+	 * defined in the config file.
+	 */
+	if (!defaultOrientation_.has_value())
+		defaultOrientation_ = sensor_->mountingOrientation();
+
+	sharedGraph_ = true;
+	/* The shared bus code stays fixed while a processed stream changes size. */
+	canResizeSharedStream_ = independentRoutes && !rawCamera_ &&
+				 streamEntries_.size() == 1 && codeToSizes.size() == 1 &&
+				 sizeToCodes.size() > 1;
+	if (canResizeSharedStream_) {
+		LOG(NxpNeoFeIsi, Debug)
+			<< "Retain " << sizeToCodes.size() << " sizes for " << name()
+			<< " on independent routes";
+		return 0;
+	}
+
+	/* Keep one mode on graphs with coupled stream formats. */
 	const Size sizeMax = sizeToCodes.rbegin()->first;
 	const unsigned int codeBitDepthMax = sizeToCodes.rbegin()->second.back();
 	sizeToCodes.clear();
@@ -574,16 +594,6 @@ int FrontEndCameraIsi::setSharedGraph()
 			++it;
 	}
 
-	/*
-	 * Orientation can not be changed at runtime with a shared graph, as it
-	 * usually changes the sensor code which would require graph
-	 * reconfiguration. Select a default fixed orientation if not already
-	 * defined in the config file.
-	 */
-	if (!defaultOrientation_.has_value())
-		defaultOrientation_ = sensor_->mountingOrientation();
-
-	sharedGraph_ = true;
 	return 0;
 }
 
@@ -916,32 +926,25 @@ bool FrontEndHandlerIsi::match([[maybe_unused]] const MatchParams &params)
 	}
 
 	for (auto &camera : isiCameras_) {
-		/*
-		 * Detect cameras sharing some parts of their graph. This is
-		 * currently a very basic detection where we check overlap on
-		 * the image0 streams. Each camera is tested against all others
-		 * to see if they share that stream, so procedure may be
-		 * optimized later if needed.
-		 */
-		auto itLeft = camera->streamEntries_.find(FEStream::Image0);
-		ASSERT(itLeft != camera->streamEntries_.end());
 		bool shared = false;
-		for (auto &other : isiCameras_) {
+		bool independentRoutes = true;
+		for (const auto &other : isiCameras_) {
 			if (other.get() == camera.get())
 				continue;
-			auto itRight =
-				other->streamEntries_.find(FEStream::Image0);
-			ASSERT(itRight != other->streamEntries_.end());
-			const StreamGraph &sharedGraphLeft =
-				itLeft->second.streamGraph;
-			const StreamGraph &sharedGraphRight =
-				itRight->second.streamGraph;
-			shared = sharedGraphLeft.isShared(&sharedGraphRight);
-			if (shared) {
-				camera->setSharedGraph();
-				break;
+
+			for (const auto &[stream, entry] : camera->streamEntries_) {
+				const StreamGraph &graph = entry.streamGraph;
+				for (const auto &[otherStream, otherEntry] : other->streamEntries_) {
+					const StreamGraph &otherGraph = otherEntry.streamGraph;
+					shared = shared || graph.isShared(&otherGraph);
+					independentRoutes = independentRoutes &&
+							    graph.hasIndependentRoutes(otherGraph);
+				}
 			}
 		}
+
+		if (shared && camera->setSharedGraph(independentRoutes))
+			return false;
 
 		LOG(NxpNeoFeIsi, Debug)
 			<< "Camera " << camera->name() << " shared " << shared;
@@ -969,10 +972,8 @@ int FrontEndHandlerIsi::acquireDevice([[maybe_unused]] const std::string &name)
 
 	/*
 	 * Frontend media controller device has been locked by the process.
-	 * Global routing for all cameras is to be configured now as it will no
-	 * longer be possible to update it after any streaming has started.
-	 * Also, camera with shared graphs have to be statically preconfigured
-	 * as they are dependent on each other.
+	 * Apply global routing before streaming starts and set an initial
+	 * format for each shared graph.
 	 */
 	int ret = setupRoutings();
 	if (ret)
@@ -1052,13 +1053,9 @@ int FrontEndHandlerIsi::setupRoutings() const
  * front end media device apply to that set of cameras:
  * - A given camera graph to be started requires a valid format to be configured
  *   for every other camera graphs of the set
- * - A camera graph can not be reconfigured when another camera from the set is
- *   active
- * With such multi-camera case, these limitations prevent from configuring the
- * camera graph at configure() time, because another camera may already be
- * streaming. Thus, a default graph configuration is necessary for each camera
- * of the set before streaming operation is started on another camera. This is
- * done when the frontend media device is locked.
+ * - Only independent routes can change formats per stream after another
+ *   stream has started, subject to driver support.
+ * Set an initial format on each shared graph before any stream starts.
  * Configuration of the ISP device will still be done at configure() time as
  * there is one ISP media instance per camera. These ISP instances can be
  * reconfigured independently from each other.
@@ -1076,22 +1073,15 @@ int FrontEndHandlerIsi::setupSharedGraphs()
 		LOG(NxpNeoFeIsi, Debug)
 			<< "Setup shared graph camera " << camera->name();
 
-		/* Configure the default format on that camera frontend graph. */
+		/* Start with the smallest exposed mode on resizable streams. */
 		V4L2SubdeviceFormat sensorFormat = {};
-		const std::map<Size, std::vector<unsigned int>> &sizeToCodes =
-			camera->formats_.sizeMbusCodesMap;
-		if (sizeToCodes.size() != 1) {
-			LOG(NxpNeoFeIsi, Error)
-				<< "Single size expected with a shared graph";
+		const auto &sizeToCodes = camera->formats_.sizeMbusCodesMap;
+		if (sizeToCodes.empty() || sizeToCodes.begin()->second.empty()) {
+			LOG(NxpNeoFeIsi, Error) << "No default format for shared graph";
 			return -EINVAL;
 		}
-		sensorFormat.size = sizeToCodes.begin()->first;
-		const std::vector<unsigned int> &codes = sizeToCodes.begin()->second;
-		if (codes.size() != 1) {
-			LOG(NxpNeoFeIsi, Error)
-				<< "Single code expected with a shared graph";
-			return -EINVAL;
-		}
+		const auto &[size, codes] = *sizeToCodes.begin();
+		sensorFormat.size = size;
 		sensorFormat.code = codes.back();
 
 		if (!camera->defaultOrientation_.has_value()) {

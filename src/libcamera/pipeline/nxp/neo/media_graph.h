@@ -44,6 +44,7 @@ public:
 	int configure(V4L2SubdeviceFormat &format) const;
 
 	bool isShared(const StreamGraph *other) const;
+	bool hasIndependentRoutes(const StreamGraph &other) const;
 
 	const std::list<Entity> &entities() const { return entities_; }
 	const std::map<MediaEntity *, V4L2Subdevice::Routing> &
